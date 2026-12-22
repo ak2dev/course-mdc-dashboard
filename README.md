@@ -14,6 +14,7 @@ lib/xlsx.js      Dependency-free .xlsx reader (roster) and writer (export)
 lib/frame.js     Whether a site's X-Frame-Options / CSP frame-ancestors lets the preview embed it
 lib/store.js     Storage: MongoDB when MONGODB_URI is set, else data/projects.json
 public/          Frontend (served as static files)
+public/motion.*  Every animation: motion.js runs them, motion.css holds the curves and transitions
 server.js        Local dev server (static files + the same API handler)
 scripts/seed.js  Seed, reset or import data
 tests/smoke.js   End-to-end API tests (npm test)
@@ -112,6 +113,17 @@ After signing in, faculty get a **Control** button in the top bar. Every setting
 | Danger zone | Export backup, sign out all faculty, clear all scores (type `RESET`), delete all projects (type `DELETE`) |
 
 Faculty can still add or edit teams while submissions are closed, and their edits aren't limited by team size or capacity. Settings live in the `settings` collection and the log in `activity`.
+
+## Motion
+
+`app.js` decides what changes; `motion.js` and `motion.css` decide how it moves. There is no animation library, so the security policy can keep `script-src 'self'`.
+
+- **Content first.** The finished state is written to the page and effects only animate *from* somewhere, so a skipped or interrupted animation never leaves anything missing.
+- **Teams keep their identity.** Filtering, searching and grading glide each team to its new place, and switching view turns every row into its card or podium step.
+- **Reduce motion.** With that setting on in the operating system, everything appears at once and nothing in `motion.js` runs.
+- **Logo intro.** Plays once per browser tab. Any click, key or scroll skips it.
+
+To retune the feel, change `--ease-*` and `--spring*` at the top of `motion.css`; scripts read the same values.
 
 ## Testing
 

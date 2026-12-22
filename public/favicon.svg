@@ -1,1 +1,9 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="16" fill="#000"/><rect x="1" y="1" width="62" height="62" rx="15" fill="none" stroke="#333" stroke-width="2"/><path d="M16 46V18h6l10 14 10-14h6v28h-7V30l-9 12-9-12v16z" fill="#fff"/></svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <!-- The dashboard logo, drawn heavier for tab size. Dark tile on light browser chrome, inverted on dark. -->
+  <style>
+    .tile { fill: #0a0a0a } .line { stroke: #fafafa }
+    @media (prefers-color-scheme: dark) { .tile { fill: #fafafa } .line { stroke: #0a0a0a } }
+  </style>
+  <rect class="tile" width="64" height="64" rx="19"/>
+  <path class="line" fill="none" stroke-width="6" stroke-linecap="round" stroke-linejoin="round" d="M17 45.5V26l11.5 11.5L47 19v26.5"/>
+</svg>
