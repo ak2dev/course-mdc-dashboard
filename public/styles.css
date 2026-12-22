@@ -114,9 +114,6 @@ body::after {
 }
 [data-theme='dark'] body::after { filter: invert(1); }
 
-.reveal { animation: reveal 0.8s cubic-bezier(0.2, 0.8, 0.2, 1) both; animation-delay: var(--d, 0ms); }
-@keyframes reveal { from { opacity: 0; transform: translateY(14px); filter: blur(4px); } to { opacity: 1; transform: none; filter: none; } }
-
 .kicker {
   display: inline-flex;
   align-items: center;
@@ -281,9 +278,8 @@ body.scrolled .topbar { border-bottom-color: var(--border); background: color-mi
 
 .brand { display: flex; align-items: center; gap: 12px; flex: none; border-radius: 12px; }
 
-/* Monogram tile: soft gradient, hairline inner ring, top sheen, drawn "M". */
+/* Logo: one line at one weight on a flat ink tile. */
 .brand-mark {
-  position: relative;
   display: grid;
   place-items: center;
   flex: none;
@@ -291,25 +287,14 @@ body.scrolled .topbar { border-bottom-color: var(--border); background: color-mi
   height: 38px;
   border-radius: 12px;
   color: var(--bg);
-  background: linear-gradient(155deg, color-mix(in srgb, var(--text) 72%, var(--bg)) 0%, var(--text) 55%);
-  box-shadow:
-    inset 0 0 0 1px color-mix(in srgb, var(--bg) 14%, transparent),
-    inset 0 1px 0 color-mix(in srgb, var(--bg) 28%, transparent),
-    0 1px 2px rgba(0, 0, 0, 0.18),
-    0 8px 18px -8px rgba(0, 0, 0, 0.45);
-  overflow: hidden;
+  background: var(--text);
   transition: transform 0.35s cubic-bezier(0.2, 0.8, 0.2, 1.2);
 }
-.brand-mark::after {
-  content: '';
-  position: absolute;
-  inset: 0 0 50% 0;
-  background: linear-gradient(180deg, color-mix(in srgb, var(--bg) 16%, transparent), transparent);
-  pointer-events: none;
-}
-.brand-mark svg { position: relative; width: 62%; height: 62%; fill: currentColor; }
-.brand:hover .brand-mark { transform: rotate(-6deg) scale(1.05); }
-.brand-mark.sm { width: 26px; height: 26px; border-radius: 8px; box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--bg) 14%, transparent), 0 1px 2px rgba(0, 0, 0, 0.18); }
+.brand:hover .brand-mark { transform: translateY(-1px); }
+.brand-mark svg { width: 60%; height: 60%; fill: none; stroke: currentColor; stroke-width: 3.4; stroke-linecap: round; stroke-linejoin: round; }
+.brand-mark.sm { width: 26px; height: 26px; border-radius: 8px; }
+/* Slightly heavier when small, so the line holds its weight. */
+.brand-mark.sm svg { stroke-width: 3.9; }
 
 /* Wordmark echoes the hero title: tight tracking, last word muted. */
 .brand-text { display: flex; flex-direction: column; gap: 6px; line-height: 1; }
@@ -470,12 +455,8 @@ h1 { font-size: clamp(44px, 6.6vw, 84px); line-height: 0.94; letter-spacing: -0.
   transition: background-color 0.4s ease;
 }
 .seats i.on { background: var(--bg); }
-.seats.intro i.on { animation: seat-in 0.45s cubic-bezier(0.2, 0.8, 0.2, 1) both; animation-delay: calc(300ms + var(--sd, 0ms)); }
-@keyframes seat-in { from { background: color-mix(in srgb, var(--bg) 13%, transparent); transform: scale(0.6); } }
 .seats-bar { height: 8px; margin-top: 22px; border-radius: 999px; background: color-mix(in srgb, var(--bg) 13%, transparent); overflow: hidden; }
 .seats-bar span { display: block; height: 100%; border-radius: inherit; background: var(--bg); transition: width 0.9s cubic-bezier(0.2, 0.8, 0.2, 1); }
-.seats-bar.intro span { animation: bar-in 1s cubic-bezier(0.2, 0.8, 0.2, 1) 0.3s both; }
-@keyframes bar-in { from { width: 0; } }
 .cohort-foot { display: flex; justify-content: space-between; gap: 12px; margin-top: 16px; padding-top: 14px; border-top: 1px solid color-mix(in srgb, var(--bg) 14%, transparent); font-size: 12.5px; color: var(--ink-2); font-variant-numeric: tabular-nums; }
 .cohort-foot strong { color: var(--bg); font-weight: 500; }
 
@@ -542,7 +523,6 @@ h1 { font-size: clamp(44px, 6.6vw, 84px); line-height: 0.94; letter-spacing: -0.
   font-size: 12.5px;
   font-weight: 500;
   max-width: 100%;
-  animation: pop 0.25s cubic-bezier(0.2, 0.9, 0.3, 1.2);
 }
 .filter-pill > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .filter-pill .i { width: 13px; height: 13px; flex: none; }
@@ -734,7 +714,7 @@ button.eval:hover { background: var(--surface-hover); }
   white-space: nowrap;
 }
 .data-table td { padding: 18px 16px; border-bottom: 1px solid var(--border); vertical-align: middle; }
-.data-table tbody tr { position: relative; transition: background-color 0.18s; animation: rise 0.45s both; }
+.data-table tbody tr { position: relative; transition: background-color 0.18s; }
 .data-table tbody tr:hover { background: var(--surface-hover); }
 .data-table tbody tr:hover td:first-child { box-shadow: inset 2px 0 0 var(--text); }
 .data-table tbody tr:last-child td { border-bottom: 0; }
@@ -798,18 +778,10 @@ button.eval:hover { background: var(--surface-hover); }
 .not-provided { font-size: 12.5px; color: var(--text-3); font-style: italic; }
 .row-actions { display: inline-flex; gap: 6px; }
 
-@keyframes rise { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
-
-/* Background refreshes swap content in place, without replaying entrance animations. */
-.view.calm .data-table tbody tr,
-.view.calm .p-card,
-.view.calm .podium-card,
-.view.calm .rank-row { animation: none; }
-
 /* ------------------------------------------------------------------ grid */
 
 .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 16px; }
-.p-card { position: relative; display: flex; flex-direction: column; padding: 20px; overflow: hidden; animation: rise 0.5s both; transition: transform 0.25s cubic-bezier(0.2, 0.8, 0.2, 1), border-color 0.25s, box-shadow 0.25s; }
+.p-card { position: relative; display: flex; flex-direction: column; padding: 20px; overflow: hidden; transition: transform 0.25s cubic-bezier(0.2, 0.8, 0.2, 1), border-color 0.25s, box-shadow 0.25s; }
 .p-card::before {
   content: '';
   position: absolute;
@@ -834,11 +806,11 @@ button.eval:hover { background: var(--surface-hover); }
 /* ----------------------------------------------------------- leaderboard */
 
 .podium { display: grid; grid-template-columns: 1fr 1.12fr 1fr; align-items: end; gap: 16px; margin-bottom: 18px; }
-.podium-card { position: relative; padding: 24px 20px 20px; text-align: center; overflow: hidden; animation: rise 0.6s both; }
+.podium-card { position: relative; padding: 24px 20px 20px; text-align: center; overflow: hidden; }
 .podium-card::before { content: ''; position: absolute; inset: 0; background: radial-gradient(100% 70% at 50% 0%, color-mix(in srgb, var(--medal) 14%, transparent), transparent 70%); pointer-events: none; }
 .podium-card.place-1 { --medal: var(--text); padding-top: 34px; padding-bottom: 30px; border-color: color-mix(in srgb, var(--text) 40%, var(--border)); }
-.podium-card.place-2 { --medal: color-mix(in srgb, var(--text) 55%, transparent); animation-delay: 0.08s; }
-.podium-card.place-3 { --medal: color-mix(in srgb, var(--text) 35%, transparent); animation-delay: 0.16s; }
+.podium-card.place-2 { --medal: color-mix(in srgb, var(--text) 55%, transparent); }
+.podium-card.place-3 { --medal: color-mix(in srgb, var(--text) 35%, transparent); }
 .medal { position: relative; display: block; font-size: 38px; line-height: 1; filter: grayscale(1) contrast(1.15); }
 .place-1 .medal { font-size: 50px; }
 .podium-card .place { position: relative; margin-top: 10px; font-family: 'Geist Mono', monospace; font-size: 11px; letter-spacing: 0.12em; text-transform: uppercase; color: var(--text-3); }
@@ -856,7 +828,6 @@ button.eval:hover { background: var(--surface-hover); }
   gap: 16px;
   padding: 14px 20px;
   border-bottom: 1px solid var(--border);
-  animation: rise 0.45s both;
   transition: background-color 0.15s;
 }
 .rank-row:last-child { border-bottom: 0; }
@@ -869,7 +840,7 @@ button.eval:hover { background: var(--surface-hover); }
 .score-bar .bar { flex: 1; height: 6px; border-radius: 999px; background: var(--surface-sunk); overflow: hidden; }
 .score-bar .bar > i { display: block; height: 100%; border-radius: inherit; background: var(--tier); }
 .rank-links { display: flex; justify-content: flex-end; gap: 6px; }
-.rank-head { background: var(--surface-sunk); font-size: 11.5px; font-weight: 500; letter-spacing: 0.04em; text-transform: uppercase; color: var(--text-3); padding-top: 11px; padding-bottom: 11px; animation: none; }
+.rank-head { background: var(--surface-sunk); font-size: 11.5px; font-weight: 500; letter-spacing: 0.04em; text-transform: uppercase; color: var(--text-3); padding-top: 11px; padding-bottom: 11px; }
 .rank-head:hover { background: var(--surface-sunk); }
 .rank-pending { display: flex; align-items: center; gap: 10px; margin-top: 14px; padding: 14px 18px; font-size: 13px; color: var(--text-2); }
 .rank-pending .i { color: var(--t-pending); }
@@ -956,13 +927,11 @@ button.eval:hover { background: var(--surface-hover); }
   box-shadow: var(--shadow-lg);
   overflow: hidden;
 }
-.modal[open] { display: flex; flex-direction: column; animation: modal-in 0.28s cubic-bezier(0.2, 0.9, 0.25, 1.1); }
+.modal[open] { display: flex; flex-direction: column; }
 .modal > form { display: flex; flex-direction: column; min-height: 0; flex: 1; }
-.modal::backdrop { background: var(--backdrop); backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); animation: fade-in 0.25s ease; }
+.modal::backdrop { background: var(--backdrop); backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); }
 .modal-sm { width: min(440px, calc(100vw - 32px)); }
 .modal-xl { width: min(1440px, calc(100vw - 32px)); height: calc(100vh - 32px); height: calc(100dvh - 32px); max-height: none; }
-@keyframes modal-in { from { opacity: 0; transform: translateY(14px) scale(0.98); } to { opacity: 1; transform: none; } }
-@keyframes fade-in { from { opacity: 0; } }
 
 .modal-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; padding: 22px 24px 4px; }
 .modal-head h2 { font-size: 20px; }
@@ -1038,13 +1007,11 @@ button.eval:hover { background: var(--surface-hover); }
   background: var(--surface-solid);
   border: 1px solid var(--border-strong);
   font-size: 13px;
-  animation: pop 0.2s cubic-bezier(0.2, 0.9, 0.3, 1.3);
 }
 .tag .avatar { width: 22px; height: 22px; font-size: 9px; box-shadow: none; }
 .tag button { display: grid; place-items: center; width: 20px; height: 20px; border: 0; border-radius: 50%; background: none; color: var(--text-3); cursor: pointer; }
 .tag button:hover { background: color-mix(in srgb, var(--danger) 15%, transparent); color: var(--danger); }
 .tag button .i { width: 12px; height: 12px; }
-@keyframes pop { from { transform: scale(0.7); opacity: 0; } }
 
 .member-count { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-family: 'Geist Mono', monospace; color: var(--text-3); padding: 2px 8px; border-radius: 999px; background: var(--surface-sunk); border: 1px solid var(--border); transition: all 0.2s; }
 .member-count.has { color: var(--bg); border-color: var(--text); background: var(--text); }
@@ -1070,8 +1037,6 @@ button.eval:hover { background: var(--surface-hover); }
 .login-hero p { font-size: 13px; color: var(--text-2); }
 .login-badge { display: grid; place-items: center; width: 42px; height: 42px; flex: none; border-radius: 12px; color: var(--bg); background: var(--text); }
 .login-badge .i { width: 20px; height: 20px; }
-.shake { animation: shake 0.4s; }
-@keyframes shake { 20%, 60% { transform: translateX(-6px); } 40%, 80% { transform: translateX(6px); } }
 
 /* Confirm */
 .confirm-body { display: flex; flex-direction: column; align-items: center; text-align: center; padding-top: 30px; }
@@ -1190,9 +1155,7 @@ button.eval:hover { background: var(--surface-hover); }
   box-shadow: var(--shadow-lg);
   overflow: hidden;
   pointer-events: auto;
-  animation: toast-in 0.35s cubic-bezier(0.2, 0.9, 0.3, 1.2);
 }
-.toast.leaving { animation: toast-out 0.25s ease forwards; }
 .toast .t-icon { display: grid; place-items: center; width: 26px; height: 26px; flex: none; border-radius: 8px; color: var(--tone); background: color-mix(in srgb, var(--tone) 14%, transparent); }
 .toast .t-icon .i { width: 15px; height: 15px; }
 .toast .t-body { flex: 1; min-width: 0; padding-top: 2px; }
@@ -1200,14 +1163,10 @@ button.eval:hover { background: var(--surface-hover); }
 .toast p { font-size: 12.5px; color: var(--text-2); margin-top: 2px; word-break: break-word; }
 .toast .t-close { align-self: flex-start; display: grid; place-items: center; width: 22px; height: 22px; border: 0; border-radius: 6px; background: none; color: var(--text-3); cursor: pointer; }
 .toast .t-close:hover { background: var(--surface-hover); color: var(--text); }
-.toast .t-progress { position: absolute; left: 0; bottom: 0; height: 2px; width: 100%; background: var(--tone); transform-origin: left; animation: toast-progress linear forwards; }
-.toast:hover .t-progress { animation-play-state: paused; }
+.toast .t-progress { position: absolute; left: 0; bottom: 0; height: 2px; width: 100%; background: var(--tone); transform-origin: left; }
 .toast.success { --tone: var(--success); }
 .toast.error { --tone: var(--danger); }
 .toast.info { --tone: var(--accent); }
-@keyframes toast-in { from { opacity: 0; transform: translateX(24px) scale(0.96); } }
-@keyframes toast-out { to { opacity: 0; transform: translateX(24px); } }
-@keyframes toast-progress { from { transform: scaleX(1); } to { transform: scaleX(0); } }
 
 /* ------------------------------------------------------- status + banner */
 
@@ -1260,7 +1219,7 @@ button.eval:hover { background: var(--surface-hover); }
 .control-nav .nav-danger:not(.active) { color: var(--danger); }
 
 .control-body { overflow-y: auto; padding: 22px 26px 26px; min-width: 0; }
-.panel { display: grid; gap: 4px; animation: rise 0.3s both; }
+.panel { display: grid; gap: 4px; }
 .panel-head { margin-bottom: 14px; }
 .panel-head.row { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
 .panel-head h3 { font-size: 17px; }
@@ -1419,7 +1378,7 @@ button.eval:hover { background: var(--surface-hover); }
 
 /* Activity */
 .activity { list-style: none; margin: 0; padding: 0; display: grid; }
-.act { display: grid; grid-template-columns: 30px 1fr auto; gap: 12px; align-items: start; padding: 11px 0; border-bottom: 1px solid var(--border); animation: rise 0.3s both; }
+.act { display: grid; grid-template-columns: 30px 1fr auto; gap: 12px; align-items: start; padding: 11px 0; border-bottom: 1px solid var(--border); }
 .act:last-child { border-bottom: 0; }
 .act-icon { display: grid; place-items: center; width: 30px; height: 30px; border-radius: 9px; border: 1px solid var(--border); background: var(--surface-sunk); color: var(--text-2); }
 .act-icon .i { width: 14px; height: 14px; }
@@ -1505,9 +1464,7 @@ button.eval:hover { background: var(--surface-hover); }
   background: var(--surface-solid);
   box-shadow: var(--shadow-lg);
   transform-origin: top right;
-  animation: menu-in 0.18s cubic-bezier(0.2, 0.9, 0.3, 1.1);
 }
-@keyframes menu-in { from { opacity: 0; transform: translateY(-6px) scale(0.97); } }
 .submit-menu-label { display: block; padding: 8px 10px 6px; font-family: 'Geist Mono', monospace; font-size: 10.5px; letter-spacing: 0.1em; text-transform: uppercase; color: var(--text-3); }
 .submit-menu button {
   display: flex;
@@ -1743,7 +1700,7 @@ button.eval:hover { background: var(--surface-hover); }
   .data-table .link-pill { min-width: 0; max-width: 100%; }
 }
 
-/* Small phones in faculty mode: drop the wordmark (the monogram stays) so the five
+/* Small phones in faculty mode: drop the wordmark (the logo stays) so the five
    top-bar buttons fit on one row instead of wrapping onto a third. */
 @media (max-width: 440px) {
   body.is-teacher .brand-text { display: none; }

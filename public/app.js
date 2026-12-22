@@ -5,6 +5,7 @@
 
   const $ = (sel, root = document) => root.querySelector(sel);
   const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
+  const { fx } = window; // motion.js
 
   const store = {
     get(key) { try { return localStorage.getItem(key); } catch { return null; } },
@@ -91,6 +92,21 @@
 
   const icon = (name, cls = '') => `<svg class="i ${cls}"><use href="#i-${name}"/></svg>`;
 
+  // Both write only when something really changed, so refreshes never restart a running animation
+  // or drop a hover state. They return whether they wrote.
+  const written = new WeakMap();
+  function setHtml(node, html) {
+    if (written.get(node) === html) return false;
+    written.set(node, html);
+    node.innerHTML = html;
+    return true;
+  }
+  function setText(node, text) {
+    if (node.textContent === String(text)) return false;
+    node.textContent = text;
+    return true;
+  }
+
   function tierOf(score) {
     if (score === null || score === undefined) return PENDING;
     return TIERS.find((t) => score >= t.min);
@@ -110,7 +126,7 @@
     return ((parts[0]?.[0] || '') + (parts.length > 1 ? parts[parts.length - 1][0] : parts[0]?.[1] || '')).toUpperCase();
   }
 
-  const avatar = (name) => `<span class="avatar" style="--h:${hue(name)}" aria-hidden="true">${esc(initials(name))}</span>`;
+  const avatar = (name, style = '') => `<span class="avatar" style="--h:${hue(name)};${style}" aria-hidden="true">${esc(initials(name))}</span>`;
   const fmtScore = (s) => (s === null || s === undefined ? '—' : Number(s).toFixed(1));
   const seqLabel = (n) => String(n).padStart(2, '0');
 
@@ -162,6 +178,25 @@
       </svg>
       <span style="font-size:${Math.round(size * 0.27)}px">${fmtScore(score)}</span>
     </span>`;
+  }
+
+  // Score ring, tier badge and hint, updated in place: the arc glides on from the last score.
+  function paintDial(box, score, size, stroke, hint) {
+    const old = $('.ring', box);
+    if (!old) {
+      box.innerHTML = `${ring(score, size, stroke)}<div class="sp-text">${badge(score)}<small></small></div>`;
+    } else {
+      const next = document.createRange().createContextualFragment(ring(score, size, stroke)).firstElementChild;
+      old.className = next.className;
+      $('.fill', old).setAttribute('stroke-dashoffset', $('.fill', next).getAttribute('stroke-dashoffset'));
+      setText($(':scope > span', old), fmtScore(score));
+      const tag = $('.badge', box);
+      if (tag.textContent !== tierOf(score).label) {
+        tag.outerHTML = badge(score);
+        fx.bump($('.badge', box), 1.14);
+      }
+    }
+    setText($('small', box), hint);
   }
 
   function withScheme(value) {
@@ -219,14 +254,16 @@
 
   function setBusy(btn, busy, label) {
     const lbl = $('.btn-label', btn);
-    if (busy) {
-      btn.dataset.idle = lbl.textContent;
-      lbl.textContent = label;
-    } else if (btn.dataset.idle) {
-      lbl.textContent = btn.dataset.idle;
-    }
-    btn.disabled = busy;
-    btn.classList.toggle('is-loading', busy);
+    fx.resize(btn, () => {
+      if (busy) {
+        btn.dataset.idle = lbl.textContent;
+        fx.swap(lbl, label);
+      } else if (btn.dataset.idle) {
+        fx.swap(lbl, btn.dataset.idle);
+      }
+      btn.disabled = busy;
+      btn.classList.toggle('is-loading', busy);
+    });
   }
 
   /* ================================================================ toast */
@@ -241,24 +278,34 @@
       <span class="t-icon">${icon(ico)}</span>
       <div class="t-body"><strong>${esc(title)}</strong>${message ? `<p>${esc(message)}</p>` : ''}</div>
       <button class="t-close" type="button" aria-label="Dismiss">${icon('x')}</button>
-      <span class="t-progress" style="animation-duration:${ms}ms"></span>`;
-    el.toasts.appendChild(node);
+      <span class="t-progress"></span>`;
+    fx.toasts.add(node);
+    const bar = fx.toasts.timer(node, ms);
 
     let remaining = ms;
     let started = Date.now();
     let timer;
-    const dismiss = () => {
+    const dismiss = (swiped = 0) => {
       clearTimeout(timer);
-      node.classList.add('leaving');
-      node.addEventListener('animationend', () => node.remove(), { once: true });
+      fx.toasts.remove(node, swiped);
     };
-    const arm = () => { started = Date.now(); timer = setTimeout(dismiss, remaining); };
-    node.addEventListener('mouseenter', () => { clearTimeout(timer); remaining -= Date.now() - started; });
+    const arm = () => {
+      started = Date.now();
+      timer = setTimeout(() => dismiss(), remaining);
+      bar?.play();
+    };
+    node.addEventListener('mouseenter', () => {
+      clearTimeout(timer);
+      remaining -= Date.now() - started;
+      bar?.pause();
+    });
     node.addEventListener('mouseleave', arm);
-    $('.t-close', node).addEventListener('click', dismiss);
+    node.addEventListener('dismiss', () => dismiss());
+    $('.t-close', node).addEventListener('click', () => dismiss());
+    fx.toasts.swipe(node, dismiss);
     arm();
 
-    while (el.toasts.children.length > 4) el.toasts.firstElementChild.remove();
+    $$('.toast:not([data-leaving])', el.toasts).slice(0, -4).forEach((old) => old.dispatchEvent(new Event('dismiss')));
   }
 
   /* ================================================================== api */
@@ -292,12 +339,13 @@
         toast('Faculty session ended', 'The server was restarted. Sign in again to grade.', 'info');
       }
       const payload = JSON.stringify([data.projects, data.settings]);
-      const changed = payload !== state.lastPayload || !state.loaded;
+      const first = !state.loaded;
+      const changed = payload !== state.lastPayload || first;
       state.lastPayload = payload;
       applySettings(data.settings);
       state.projects = data.projects.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
       state.loaded = true;
-      if (changed) render({ calm: silent });
+      if (changed) render({ live: !first });
     } catch (err) {
       if (!silent) toast('Could not load projects', err.message, 'error');
       if (!state.loaded) {
@@ -351,48 +399,47 @@
     // Mute the last word of the wordmark, like the hero title.
     const words = s.courseName.trim().split(/\s+/);
     const tail = words.length > 1 ? words.pop() : '';
-    $('#brandName').replaceChildren(words.join(' '));
-    if (tail) {
-      const muted = document.createElement('span');
-      muted.className = 'grad-text';
-      muted.textContent = tail;
-      $('#brandName').append(' ', muted);
-    }
-    $('#footerName').textContent = s.courseName;
-    $('#footerMark').textContent = s.courseName;
-    $('#lede').textContent = `Submissions, live device previews and tiered evaluations for the ${s.courseName} cohort.`;
+    setHtml($('#brandName'), esc(words.join(' ')) + (tail ? ` <span class="grad-text">${esc(tail)}</span>` : ''));
+    setText($('#footerName'), s.courseName);
+    if (setText($('#footerMark'), s.courseName)) fx.whenOpen(() => fx.wordmark($('#footerMark')));
+    setText($('#lede'), `Submissions, live device previews and tiered evaluations for the ${s.courseName} cohort.`);
 
     // Heading details: program above the title, semester / batch / course as chips below.
-    $('#heroProgram').innerHTML = `${icon('shield')}<span>${esc(s.program)}</span>`;
+    setHtml($('#heroProgram'), `${icon('shield')}<span>${esc(s.program)}</span>`);
     $('#heroProgram').hidden = !s.program;
     const chips = [
       s.semester && [icon('calendar'), s.semester],
       s.batch && [icon('users'), `Batch ${s.batch}`],
       s.courseName && [icon('book'), s.courseName],
     ].filter(Boolean);
-    $('#heroMeta').innerHTML = chips.map(([ico, text]) => `<span class="meta-chip">${ico}${esc(text)}</span>`).join('');
+    setHtml($('#heroMeta'), chips.map(([ico, text]) => `<span class="meta-chip">${ico}${esc(text)}</span>`).join(''));
     document.title = `${s.courseName} · Project Showcase`;
 
-    $('#announce').hidden = !s.announcement;
-    $('#announceText').textContent = s.announcement;
+    const announce = $('#announce');
+    const appears = announce.hidden && Boolean(s.announcement);
+    announce.hidden = !s.announcement;
+    if (appears) fx.whenOpen(() => fx.unroll(announce));
+    if (setText($('#announceText'), s.announcement) && !appears) fx.play($('#announceText'), fx.rise(8, 4));
 
     const status = submissionStatus();
     const pills = [
-      `<span class="eyebrow ${status.open ? '' : 'is-closed'}"><i class="pulse"></i><strong>${esc(status.label)}</strong>${
-        status.detail ? `<span>· ${esc(status.detail)}</span>` : ''}</span>`,
+      `<span class="eyebrow ${status.open ? '' : 'is-closed'}"><i class="pulse"></i><strong>${esc(status.label)}</strong><span class="pill-detail"></span></span>`,
     ];
     if (!s.resultsPublished) {
       pills.push(`<span class="eyebrow">${icon('eye-off')}${isTeacher() ? 'Results hidden from students' : 'Results not yet published'}</span>`);
     }
-    $('#statusPills').innerHTML = pills.join('');
+    setHtml($('#statusPills'), pills.join(''));
+    // The countdown ticks inside the pill, which itself stays put.
+    $('.pill-detail').hidden = !status.detail;
+    setText($('.pill-detail'), status.detail ? `· ${status.detail}` : '');
 
     const btn = $('#submitBtn');
     const locked = !status.open && !isTeacher();
     btn.classList.toggle('is-disabled', locked);
     btn.setAttribute('aria-disabled', String(locked));
-    btn.innerHTML = locked
+    setHtml(btn, locked
       ? `${icon('lock')}<span class="hide-sm">Submissions closed</span>`
-      : `${icon('plus')}<span class="hide-sm">Submit project</span>${icon('chevron', 'chev')}`;
+      : `${icon('plus')}<span class="hide-sm">Submit project</span>${icon('chevron', 'chev')}`);
     if (locked) closeSubmitMenu();
   }
 
@@ -446,89 +493,105 @@
 
   /* =============================================================== render */
 
-  // `calm` is for background refreshes: content updates in place without replaying entrance animations.
-  function render({ calm = false } = {}) {
+  // `live` marks renders caused by changed data (rather than a filter), so new teams get a highlight.
+  function render({ live = false } = {}) {
     renderChrome();
     renderStats();
     renderChips();
-    renderView({ calm });
+    renderView({ live });
   }
 
-  // Numbers render as data-count targets; the first render animates them up from zero.
-  const counter = (value, decimals = 0) =>
-    `<span data-count="${value}" data-dec="${decimals}">${Number(value).toFixed(decimals)}</span>`;
-
-  function countUp(root) {
-    const start = performance.now();
-    const nodes = $$('[data-count]', root);
-    const ease = (t) => 1 - (1 - t) ** 3;
-    const frame = (now) => {
-      const t = Math.min(1, (now - start) / 900);
-      for (const n of nodes) n.textContent = (Number(n.dataset.count) * ease(t)).toFixed(Number(n.dataset.dec));
-      if (t < 1) requestAnimationFrame(frame);
-    };
-    requestAnimationFrame(frame);
+  // A number that rolls on from the value it showed before. The first real numbers spin in.
+  const counter = (id, value, decimals = 0) => `<span data-count="${id}">${Number(value).toFixed(decimals)}</span>`;
+  const counted = new Map();
+  function rollCounters(first) {
+    for (const node of $$('[data-count]')) {
+      const value = Number(node.firstChild.data);
+      const before = counted.get(node.dataset.count) ?? 0;
+      counted.set(node.dataset.count, value);
+      if (first) fx.whenOpen((early) => fx.roll(node, 0, { spin: true, delay: early ? 540 : 0, duration: 1600 }));
+      else if (value !== before) fx.whenOpen(() => fx.roll(node, before));
+    }
   }
 
-  function renderCohort(s, intro) {
+  // Built once per capacity and then updated in place, so seats light up one by one as teams join.
+  function renderCohort(s, first) {
     const cap = state.capacity;
     const filled = Math.min(s.students, cap);
     const pct = Math.min(100, Math.round((s.students / cap) * 100));
     const cols = cap <= 16 ? cap : cap <= 64 ? 16 : 20;
-    // A seat per student reads well up to ~160 seats; beyond that use a bar.
-    // Final state is always rendered; the intro is a pure CSS animation, so it
-    // never depends on animation frames (which pause in background tabs).
-    const seats = cap <= 160
-      ? `<div class="seats ${intro ? 'intro' : ''}" style="--cols:${cols}" role="img" aria-label="${filled} of ${cap} seats taken">${
-          Array.from({ length: cap }, (_, i) => `<i class="${i < filled ? 'on' : ''}" style="--sd:${i * 14}ms"></i>`).join('')}</div>`
-      : `<div class="seats-bar ${intro ? 'intro' : ''}"><span style="width:${pct}%"></span></div>`;
-
-    $('#cohort').innerHTML = `
-      <div class="cohort-top">
-        <span class="kicker">Cohort</span>
-        <span class="cohort-live"><i></i>Live</span>
-      </div>
-      <div class="cohort-count"><strong>${counter(s.students)}</strong><span>/ ${cap} students</span></div>
-      ${seats}
-      <div class="cohort-foot">
-        <span><strong>${Math.max(0, cap - s.students)}</strong> seats remaining</span>
-        <span><strong>${pct}%</strong> enrolled</span>
-      </div>`;
+    const card = $('#cohort');
+    if (card.dataset.capacity !== String(cap)) {
+      card.dataset.capacity = cap;
+      // A seat per student reads well up to ~160 seats; beyond that use a bar.
+      card.innerHTML = `
+        <div class="cohort-top">
+          <span class="kicker">Cohort</span>
+          <span class="cohort-live"><i></i>Live</span>
+        </div>
+        <div class="cohort-count"><strong></strong><span>/ ${cap} students</span></div>
+        ${cap <= 160
+          ? `<div class="seats" data-cols="${cols}" style="--cols:${cols}" role="img">${
+            Array.from({ length: cap }, (_, i) => `<i style="--n:${(i % cols) + Math.floor(i / cols) * 2}"></i>`).join('')}</div>`
+          : '<div class="seats-bar"><span></span></div>'}
+        <div class="cohort-foot">
+          <span><strong></strong> seats remaining</span>
+          <span><strong></strong> enrolled</span>
+        </div>`;
+    }
+    setHtml($('.cohort-count strong', card), counter('students', s.students));
+    const [left, share] = $$('.cohort-foot strong', card);
+    fx.swap(left, Math.max(0, cap - s.students));
+    fx.swap(share, `${pct}%`);
+    const board = $('.seats', card);
+    if (board) {
+      board.setAttribute('aria-label', `${filled} of ${cap} seats taken`);
+      if (first) fx.whenOpen((early) => fx.seats(board, filled, { delay: early ? 900 : 0 }));
+      else fx.seats(board, filled);
+    } else {
+      $('.seats-bar span', card).style.width = `${pct}%`;
+    }
   }
 
   function renderStats() {
     const s = computeStats();
-    const intro = !state.introDone && state.loaded;
+    const first = !state.introDone && state.loaded;
     const avgTier = tierOf(s.avg);
     const hidden = resultsHidden();
     const facultyNote = !state.settings.resultsPublished && isTeacher() ? ' · hidden from students' : '';
-    const stat = (label, iconName, value, sub, cls = '') => `
-      <article class="stat ${cls}">
-        <div class="stat-head"><span>${label}</span><span class="stat-icon">${icon(iconName)}</span></div>
-        <div class="stat-value">${value}</div>
-        <div class="stat-sub">${sub}</div>
-      </article>`;
-
-    renderCohort(s, intro);
-    el.stats.innerHTML = [
-      stat('Teams', 'layers', counter(s.teams), s.teams ? `<strong>${s.avgTeam.toFixed(1)}</strong> members per team` : 'no submissions yet'),
-      hidden
-        ? stat('Graded', 'check', '—', 'shown when results are published')
-        : stat('Graded', 'check', `${counter(s.graded)}<small>/ ${s.teams}</small>`, `${s.teams ? Math.round((s.graded / s.teams) * 100) : 0}% evaluated`),
-      hidden
-        ? stat('Pending', 'clock', '—', 'evaluations in progress')
-        : stat('Pending', 'clock', counter(s.pending), s.pending ? 'awaiting faculty review' : 'all caught up'),
-      stat('Class average', hidden ? 'eye-off' : 'star',
-        `${hidden || s.avg === null ? '—' : counter(s.avg, 1)}<small>/ 10</small>`,
-        hidden ? 'not yet published'
-          : s.avg === null ? `no scores yet${facultyNote}` : `<span class="stat-tier">${esc(avgTier.label)}</span>${esc(facultyNote)}`,
-        `tier-${hidden ? 'pending' : avgTier.key}`),
-    ].join('');
-
-    if (intro) {
-      state.introDone = true;
-      countUp(document);
+    if (!el.stats.children.length) {
+      el.stats.innerHTML = ['Teams', 'Graded', 'Pending', 'Class average'].map((label) => `
+        <article class="stat">
+          <div class="stat-head"><span>${label}</span><span class="stat-icon"></span></div>
+          <div class="stat-value"></div>
+          <div class="stat-sub"></div>
+        </article>`).join('');
     }
+    const [teams, graded, pending, average] = el.stats.children;
+    const fill = (cell, iconName, value, sub, cls = '') => {
+      cell.className = `stat ${cls}`;
+      setHtml($('.stat-icon', cell), icon(iconName));
+      setHtml($('.stat-value', cell), value);
+      setHtml($('.stat-sub', cell), sub);
+    };
+
+    renderCohort(s, first);
+    fill(teams, 'layers', counter('teams', s.teams), s.teams ? `<strong>${s.avgTeam.toFixed(1)}</strong> members per team` : 'no submissions yet');
+    if (hidden) {
+      fill(graded, 'check', '—', 'shown when results are published');
+      fill(pending, 'clock', '—', 'evaluations in progress');
+    } else {
+      fill(graded, 'check', `${counter('graded', s.graded)}<small>/ ${s.teams}</small>`, `${s.teams ? Math.round((s.graded / s.teams) * 100) : 0}% evaluated`);
+      fill(pending, 'clock', counter('pending', s.pending), s.pending ? 'awaiting faculty review' : 'all caught up');
+    }
+    fill(average, hidden ? 'eye-off' : 'star',
+      `${hidden || s.avg === null ? '—' : counter('average', s.avg, 1)}<small>/ 10</small>`,
+      hidden ? 'not yet published'
+        : s.avg === null ? `no scores yet${facultyNote}` : `<span class="stat-tier">${esc(avgTier.label)}</span>${esc(facultyNote)}`,
+      `tier-${hidden ? 'pending' : avgTier.key}`);
+
+    rollCounters(first);
+    if (first) state.introDone = true;
   }
 
   function renderChips() {
@@ -537,13 +600,17 @@
       const k = tierOf(p.score).key;
       counts[k] = (counts[k] || 0) + 1;
     }
-    el.chips.innerHTML = FILTERS.map((f) => {
-      const tierCls = f.key === 'all' ? '' : `tier-${f.key}`;
-      const active = state.filter === f.key;
-      return `<button type="button" role="tab" aria-selected="${active}" class="chip ${tierCls} ${active ? 'active' : ''}" data-filter="${f.key}">
-        ${f.key === 'all' ? '' : '<span class="dot"></span>'}${esc(f.chip)}<span class="count">${counts[f.key] || 0}</span>
-      </button>`;
-    }).join('');
+    if (!el.chips.children.length) {
+      el.chips.innerHTML = FILTERS.map((f) => `<button type="button" role="tab" class="chip ${f.key === 'all' ? '' : `tier-${f.key}`}" data-filter="${f.key}">
+        ${f.key === 'all' ? '' : '<span class="dot"></span>'}${esc(f.chip)}<span class="count">0</span>
+      </button>`).join('');
+    }
+    $$(':scope > .chip', el.chips).forEach((chip) => {
+      const on = chip.dataset.filter === state.filter;
+      chip.classList.toggle('active', on);
+      chip.setAttribute('aria-selected', String(on));
+      setText($('.count', chip), counts[chip.dataset.filter] || 0);
+    });
   }
 
   // When a filter is active, say so and offer a one-click way back to all teams.
@@ -552,52 +619,70 @@
     const shown = visibleProjects().length;
     const query = state.query.trim();
     const parts = [];
-    if (query) parts.push(`“${esc(query)}”`);
-    if (state.filter !== 'all') parts.push(esc(FILTERS.find((f) => f.key === state.filter)?.chip || state.filter));
-    $('#sectionMeta').innerHTML = !state.loaded ? ''
+    if (query) parts.push(`“${query}”`);
+    if (state.filter !== 'all') parts.push(FILTERS.find((f) => f.key === state.filter)?.chip || state.filter);
+    const meta = $('#sectionMeta');
+    const hadPill = Boolean($('.filter-pill', meta));
+    // The pill stays in place while typing; only its label and the count change.
+    setHtml(meta, !state.loaded ? ''
       : parts.length
-        ? `<span class="filter-pill">${icon('filter')}<span>Filtered by ${parts.join(' + ')}</span>
+        ? `<span class="filter-pill">${icon('filter')}<span></span>
              <button type="button" data-clear-filters aria-label="Clear filters" title="Show all teams">${icon('x')}</button></span>
-           <span>Showing <strong>${shown}</strong> of ${total} team${total === 1 ? '' : 's'}</span>`
-        : `<span><strong>${total}</strong> team${total === 1 ? '' : 's'} · <strong>${computeStats().students}</strong> students</span>`;
+           <span>Showing <strong></strong> of ${total} team${total === 1 ? '' : 's'}</span>`
+        : `<span><strong>${total}</strong> team${total === 1 ? '' : 's'} · <strong>${computeStats().students}</strong> students</span>`);
+    const pill = $('.filter-pill', meta);
+    if (!pill) return;
+    setText($(':scope > span', pill), `Filtered by ${parts.join(' + ')}`);
+    fx.swap($(':scope > span > strong', meta), shown);
+    if (!hadPill) fx.play(pill, [{ opacity: 0, transform: 'translateX(18px) scale(0.86)' }, { opacity: 1, transform: 'none' }], { duration: 650 });
   }
 
-  function renderView({ calm = false } = {}) {
+  function renderView({ live = false, morphing = false } = {}) {
     $$('#viewSwitch button').forEach((b) => {
       const on = b.dataset.view === state.view;
       b.classList.toggle('active', on);
       b.setAttribute('aria-selected', on);
     });
     renderSectionMeta();
-    el.view.classList.toggle('calm', calm);
     // Re-rendering the table keeps its sideways scroll position.
     const scrollLeft = $('.table-scroll', el.view)?.scrollLeft || 0;
+    const settle = fx.track(el.view);
+    el.view.dataset.kind = paintView(scrollLeft);
+    settle({ glow: live, morphing });
+  }
 
+  // Draws the current view and returns what kind of content it drew. Motion glides teams between
+  // renders of the same kind and brings a new kind in from scratch.
+  function paintView(scrollLeft) {
     if (!state.loaded) {
-      el.view.innerHTML = `<div class="card">${Array.from({ length: 6 }, () =>
-        `<div class="skeleton-row">${'<div class="skeleton"></div>'.repeat(6)}</div>`).join('')}</div>`;
-      return;
+      setHtml(el.view, `<div class="card">${Array.from({ length: 6 }, () =>
+        `<div class="skeleton-row">${'<div class="skeleton"></div>'.repeat(6)}</div>`).join('')}</div>`);
+      return 'loading';
     }
     if (!state.projects.length) {
-      el.view.innerHTML = isTeacher() || isAccepting()
+      setHtml(el.view, isTeacher() || isAccepting()
         ? emptyState('inbox', 'No submissions yet',
           'Be the first team to share your work. Your project will appear here instantly, marked as pending review.',
-          `<button class="btn btn-primary" data-action="submit" type="button">${icon('plus')} Submit a project</button>`)
-        : emptyState('lock', 'No submissions yet', 'Submissions are closed right now. Projects will appear here once faculty reopen them.');
-      return;
+          `<button class="btn btn-primary" data-action="submit" data-magnet type="button">${icon('plus')} Submit a project</button>`)
+        : emptyState('lock', 'No submissions yet', 'Submissions are closed right now. Projects will appear here once faculty reopen them.'));
+      return 'empty';
     }
 
     if (state.view === 'leaderboard') return renderLeaderboard();
 
     const list = visibleProjects();
     if (!list.length) {
-      el.view.innerHTML = emptyState('filter', 'No matching projects',
+      setHtml(el.view, emptyState('filter', 'No matching projects',
         'Try a different search term or tier filter.',
-        `<button class="btn btn-secondary" data-action="clear-filters" type="button">Clear filters</button>`);
-      return;
+        `<button class="btn btn-secondary" data-action="clear-filters" type="button">Clear filters</button>`));
+      return 'no-match';
     }
-    if (state.view === 'grid') renderGrid(list);
-    else renderTable(list, scrollLeft);
+    if (state.view === 'grid') {
+      renderGrid(list);
+      return 'grid';
+    }
+    renderTable(list, scrollLeft);
+    return 'table';
   }
 
   function emptyState(ico, title, text, action = '') {
@@ -699,16 +784,16 @@
 
   function renderTable(list, scrollLeft = 0) {
     const seq = sequence();
-    el.view.innerHTML = `
-      <div class="card table-card"><div class="table-scroll">
+    setHtml(el.view, `
+      <div class="card table-card" data-shell><div class="table-scroll">
         <table class="data-table">
           <thead><tr>
             <th class="col-seq">#</th><th>Team</th><th>Members</th><th>Project</th>
             <th>Live site / Demo</th><th>Repository</th><th>Evaluation</th>
             <th class="col-actions teacher-only">Actions</th>
           </tr></thead>
-          <tbody>${list.map((p, i) => `
-            <tr style="animation-delay:${Math.min(i, 20) * 22}ms">
+          <tbody>${list.map((p) => `
+            <tr data-key="${p.id}" data-team="${p.id}">
               <td class="seq-cell"><span class="seq">${seqLabel(seq.get(p.id))}</span></td>
               <td class="team-cell"><strong title="${esc(p.teamName)}">${esc(p.teamName)}</strong><time datetime="${esc(p.createdAt)}" title="${esc(absTime(p.createdAt))}">Submitted ${relTime(p.createdAt)}</time></td>
               <td class="members-cell">${people(p.members)}</td>
@@ -720,7 +805,7 @@
             </tr>`).join('')}
           </tbody>
         </table>
-      </div></div>`;
+      </div></div>`);
     $('.table-scroll', el.view).scrollLeft = scrollLeft;
     updateTableFades();
   }
@@ -736,11 +821,11 @@
 
   function renderGrid(list) {
     const seq = sequence();
-    el.view.innerHTML = `<div class="grid">${list.map((p, i) => {
+    setHtml(el.view, `<div class="grid">${list.map((p) => {
       const t = tierOf(p.score);
       const techs = (p.techStack || '').split(/[,·|/]+/).map((s) => s.trim()).filter(Boolean).slice(0, 6);
       return `
-        <article class="card p-card tier-${t.key}" style="animation-delay:${Math.min(i, 16) * 35}ms">
+        <article class="card p-card tier-${t.key}" data-key="${p.id}" data-team="${p.id}" data-tilt="5" data-spot>
           <div class="p-card-top">
             <div>
               <span class="seq">#${seqLabel(seq.get(p.id))}</span>
@@ -767,7 +852,7 @@
             <span class="teacher-only">${teacherActions(p)}</span>
           </div>
         </article>`;
-    }).join('')}</div>`;
+    }).join('')}</div>`);
   }
 
   function renderLeaderboard() {
@@ -779,20 +864,20 @@
     const ordinal = { 1: '1st', 2: '2nd', 3: '3rd' };
 
     if (resultsHidden()) {
-      el.view.innerHTML = emptyState('lock', 'Results haven’t been published yet',
-        'Faculty will publish scores and rankings once evaluations are complete. Check back soon.');
-      return;
+      setHtml(el.view, emptyState('lock', 'Results haven’t been published yet',
+        'Faculty will publish scores and rankings once evaluations are complete. Check back soon.'));
+      return 'unpublished';
     }
     if (state.filter === 'pending') {
-      el.view.innerHTML = emptyState('clock', 'Pending projects aren’t ranked yet',
+      setHtml(el.view, emptyState('clock', 'Pending projects aren’t ranked yet',
         `${pendingCount} project${pendingCount === 1 ? ' is' : 's are'} awaiting review. They join the leaderboard once scored.`,
-        `<button class="btn btn-secondary" data-action="clear-filters" type="button">Show full leaderboard</button>`);
-      return;
+        `<button class="btn btn-secondary" data-action="clear-filters" type="button">Show full leaderboard</button>`));
+      return 'unranked';
     }
     if (!graded.length) {
-      el.view.innerHTML = emptyState('trophy', 'The leaderboard is warming up',
-        'Rankings appear as soon as faculty publish the first scores.');
-      return;
+      setHtml(el.view, emptyState('trophy', 'The leaderboard is warming up',
+        'Rankings appear as soon as faculty publish the first scores.'));
+      return 'unscored';
     }
 
     const podium = showPodium ? graded.slice(0, 3) : [];
@@ -800,21 +885,24 @@
     const podiumHtml = podium.length ? `<div class="podium">${podiumOrder.map((p) => {
       const r = ranks.get(p.id);
       const place = Math.min(r, 3);
-      return `<article class="card podium-card place-${place}">
+      // `data-step` is the order the podium builds up in: the winner comes last.
+      return `<article class="card podium-card place-${place}" data-key="podium-${p.id}" data-team="${p.id}"
+        data-step="${podium.length - 1 - podium.indexOf(p)}" data-tilt="5" data-spot>
+        ${place === 1 ? '<i class="medal-rays" aria-hidden="true"></i>' : ''}
         <span class="medal" aria-hidden="true">${medals[place]}</span>
         <div class="place">${ordinal[place]} place</div>
         <h3>${esc(p.teamName)}</h3>
         <p>${esc(p.title)}</p>
         ${ring(p.score, place === 1 ? 84 : 70, place === 1 ? 5 : 4)}
         <div>${badge(p.score)}</div>
-        <div class="avatar-stack" title="${esc(p.members.join(', '))}">${p.members.map(avatar).join('')}</div>
+        <div class="avatar-stack" title="${esc(p.members.join(', '))}">${p.members.map((m, i) => avatar(m, `--at:${i - (p.members.length - 1) / 2}`)).join('')}</div>
       </article>`;
     }).join('')}</div>` : '';
 
-    const rows = list.map((p, i) => {
+    const rows = list.map((p) => {
       const r = ranks.get(p.id);
       const t = tierOf(p.score);
-      return `<div class="rank-row" style="animation-delay:${Math.min(i, 20) * 25}ms">
+      return `<div class="rank-row" data-key="${p.id}" data-team="${p.id}">
         <div class="rank-num ${r <= 3 ? 'top' : ''}">${r <= 3 ? medals[r] : r}</div>
         <div class="rank-team"><strong>${esc(p.teamName)}</strong><span>${esc(p.title)}</span></div>
         <div class="rank-members">${memberChips(p.members, 2)}</div>
@@ -827,18 +915,19 @@
       </div>`;
     }).join('');
 
-    el.view.innerHTML = `${podiumHtml}
-      ${list.length ? `<div class="card rank-list">
+    setHtml(el.view, `${podiumHtml}
+      ${list.length ? `<div class="card rank-list" data-shell>
         <div class="rank-row rank-head"><div>Rank</div><div>Team</div><div class="rank-members">Members</div><div class="rank-project">Tier</div><div>Score</div><div></div></div>
         ${rows}
       </div>` : emptyState('filter', 'No ranked projects match', 'Try another search or tier filter.',
         `<button class="btn btn-secondary" data-action="clear-filters" type="button">Clear filters</button>`)}
-      ${pendingCount ? `<div class="card rank-pending">${icon('clock')}<span><strong>${pendingCount}</strong> project${pendingCount === 1 ? '' : 's'} awaiting review — they’ll be ranked once scored.</span></div>` : ''}`;
+      ${pendingCount ? `<div class="card rank-pending">${icon('clock')}<span><strong>${pendingCount}</strong> project${pendingCount === 1 ? '' : 's'} awaiting review — they’ll be ranked once scored.</span></div>` : ''}`);
+    return list.length ? 'leaderboard' : 'no-rank';
   }
 
   function renderRubric() {
     $('#rubricList').innerHTML = [...TIERS, PENDING].map((t) => `
-      <li class="tier-${t.key}">
+      <li class="tier-${t.key}" data-spot>
         <span class="r-emoji" aria-hidden="true">${t.emoji}</span>
         <div><h3>${esc(t.label)}</h3><p>${esc(t.desc)}</p></div>
         <span class="r-range">${esc(t.range)}</span>
@@ -867,8 +956,8 @@
       TIERS.concat(PENDING).forEach((x) => root.classList.remove(`tier-${x.key}`));
       root.classList.add(`tier-${t.key}`);
       range.style.setProperty('--pct', `${(v ?? 0) * 10}%`);
-      preview.innerHTML = `${ring(v ?? null, 52, 4)}<div class="sp-text">${badge(v ?? null)}<small>${
-        v === undefined ? 'Enter 0.0 – 10.0' : v === null ? 'Leave empty to keep pending' : `${t.range} band`}</small></div>`;
+      paintDial(preview, v ?? null, 52, 4,
+        v === undefined ? 'Enter 0.0 – 10.0' : v === null ? 'Leave empty to keep pending' : `${t.range} band`);
     }
 
     num.addEventListener('input', () => {
@@ -904,8 +993,11 @@
     let tags = [];
 
     function paint() {
-      list.innerHTML = tags.map((t, i) =>
-        `<span class="tag">${avatar(t)}${esc(t)}<button type="button" data-remove="${i}" aria-label="Remove ${esc(t)}">${icon('x')}</button></span>`).join('');
+      // Only a new name pops in; the others glide over to make room.
+      fx.reflow(() => $$('.tag', list), () => {
+        list.innerHTML = tags.map((t, i) =>
+          `<span class="tag" data-tag="${esc(t)}">${avatar(t)}${esc(t)}<button type="button" data-remove="${i}" aria-label="Remove ${esc(t)}">${icon('x')}</button></span>`).join('');
+      }, { key: (n) => n.dataset.tag });
       onChange(tags);
     }
 
@@ -963,9 +1055,9 @@
 
   const formScore = scoreEditor($('[data-score-editor]', el.submitForm));
   const members = tagInput($('#memberTags'), (tags) => {
-    const counter = $('#memberCount');
-    counter.textContent = `${tags.length} member${tags.length === 1 ? '' : 's'}`;
-    counter.classList.toggle('has', tags.length > 0);
+    const count = $('#memberCount');
+    if (setText(count, `${tags.length} member${tags.length === 1 ? '' : 's'}`)) fx.bump(count);
+    count.classList.toggle('has', tags.length > 0);
     if (tags.length) $('#memberTags').closest('.field').classList.remove('invalid');
   });
 
@@ -978,9 +1070,10 @@
     $('#fieldVercel').hidden = app;
     $('#fieldDemo').hidden = !app;
     $('#driveHint').hidden = !app;
+    fx.stagger(app ? [$('#fieldDemo'), $('#driveHint')] : [$('#fieldVercel')], fx.rise(12, 4), { step: 70 });
     if (isNew) {
-      $('#submitTitle').textContent = app ? 'Submit a desktop / mobile app' : 'Submit a web project';
-      $('#submitKicker').textContent = app ? 'New submission · Desktop / mobile app' : 'New submission · Web project';
+      fx.swap($('#submitTitle'), app ? 'Submit a desktop / mobile app' : 'Submit a web project');
+      fx.swap($('#submitKicker'), app ? 'New submission · Desktop / mobile app' : 'New submission · Web project');
     }
     $$('#fieldVercel, #fieldDemo').forEach((n) => n.classList.remove('invalid'));
   }
@@ -1040,7 +1133,12 @@
     };
 
     const errors = [];
-    const flag = (node, msg) => { node.closest('.field').classList.add('invalid'); errors.push([node, msg]); };
+    const flag = (node, msg) => {
+      const field = node.closest('.field');
+      field.classList.add('invalid');
+      fx.nudge(field, errors.length * 60);
+      errors.push([node, msg]);
+    };
     $$('.field.invalid', f).forEach((n) => n.classList.remove('invalid'));
     if (!payload.teamName) flag(f.teamName, 'Team name is required.');
     if (!payload.title) flag($('#fTitle'), 'Project title is required.');
@@ -1072,6 +1170,7 @@
       } else {
         const { project } = await api('/api/projects', { method: 'POST', body: payload });
         toast('Project submitted 🎉', `${project.teamName} is now ${project.status === 'pending' ? 'pending review' : 'graded'}.`, 'success');
+        fx.confetti();
       }
       el.submitDialog.close();
       await loadProjects();
@@ -1088,19 +1187,22 @@
 
   function setToken(token, { reload = true } = {}) {
     state.token = token;
-    document.body.classList.toggle('is-teacher', Boolean(token));
     const btn = el.facultyBtn;
-    btn.classList.toggle('btn-secondary', true);
-    btn.classList.toggle('is-faculty', Boolean(token));
-    btn.title = token ? 'Faculty mode active' : 'Faculty sign in';
-    btn.innerHTML = token
-      ? `<span class="dot"></span><span class="label">Faculty</span>`
-      : `${icon('lock')}<span class="label">Faculty</span>`;
-    $('#footerFaculty').textContent = token ? 'Sign out' : 'Faculty access';
+    // Faculty buttons slide into the top bar and everything beside them makes room.
+    fx.reflow(() => [$('.topbar .search'), ...$$('.topbar-actions > *')], () => {
+      document.body.classList.toggle('is-teacher', Boolean(token));
+      btn.classList.toggle('btn-secondary', true);
+      btn.classList.toggle('is-faculty', Boolean(token));
+      btn.title = token ? 'Faculty mode active' : 'Faculty sign in';
+      setHtml(btn, token
+        ? `<span class="dot"></span><span class="label">Faculty</span>`
+        : `${icon('lock')}<span class="label">Faculty</span>`);
+    });
+    fx.swap($('#footerFaculty'), token ? 'Sign out' : 'Faculty access');
     if (!token && el.controlDialog.open) el.controlDialog.close();
-    if (reload) loadProjects({ silent: true });
-    else render();
+    const loaded = reload ? loadProjects({ silent: true }) : render();
     if (state.previewId && el.previewDialog.open) fillPreview(find(state.previewId));
+    return loaded;
   }
 
   // Shows or hides a password field; the eye icon and the button label follow.
@@ -1131,7 +1233,8 @@
     try {
       const { token } = await api('/api/auth/login', { method: 'POST', body: { password } });
       el.loginDialog.close();
-      setToken(token);
+      fx.wave(el.facultyBtn);
+      setToken(token).then(() => fx.stagger($$('.col-actions', el.view), [{ opacity: 0, transform: 'translateX(22px)' }, { opacity: 1, transform: 'none' }], { step: 30 }));
       toast('Faculty mode enabled', 'You can now score, edit and delete projects.', 'success');
       const after = state.afterLogin;
       state.afterLogin = null;
@@ -1195,7 +1298,9 @@
       b.classList.toggle('active', on);
       b.setAttribute('aria-checked', String(on));
     });
-    $('#exportThemeRow').hidden = !fmt.themed;
+    const themeRow = $('#exportThemeRow');
+    if (themeRow.hidden && fmt.themed) fx.play(themeRow, fx.rise(10, 4));
+    themeRow.hidden = !fmt.themed;
     pick($('#exportTheme'), exportState.theme);
     pick($('#exportScope'), exportState.scope);
     const viewBtn = $('#exportScope [data-value="view"]');
@@ -1204,14 +1309,15 @@
     $('#exportAllCount').textContent = state.projects.length;
     $('#exportViewCount').textContent = filtered ? visibleProjects().length : '—';
 
-    $('#exportHint').innerHTML = exportState.format === 'pdf'
+    const hint = $('#exportHint');
+    if (setHtml(hint, exportState.format === 'pdf'
       ? `${icon('info')}<span>Your browser’s print dialog opens with the report. Choose <strong>Save as PDF</strong> as the destination.</span>`
-      : '';
+      : '') && hint.textContent) fx.play(hint, fx.rise(10, 4));
     const list = exportList();
     const graded = list.filter((p) => p.score !== null && p.score !== undefined).length;
-    $('#exportNote').innerHTML = `${icon('layers')}<span>${list.length} team${list.length === 1 ? '' : 's'} · ${graded} graded${
-      exportState.scope === 'view' ? ' · filtered view' : ''}</span>`;
-    $('#exportGo .btn-label').textContent = fmt.action;
+    setHtml($('#exportNote'), `${icon('layers')}<span></span>`);
+    fx.swap($('#exportNote > span'), `${list.length} team${list.length === 1 ? '' : 's'} · ${graded} graded${exportState.scope === 'view' ? ' · filtered view' : ''}`);
+    fx.resize($('#exportGo'), () => fx.swap($('#exportGo .btn-label'), fmt.action));
   }
 
   function exportParams() {
@@ -1390,7 +1496,7 @@
   function updateControlDirty() {
     const count = Object.keys(controlChanges()).length;
     const status = $('#controlStatus');
-    status.textContent = count ? `${count} unsaved change${count === 1 ? '' : 's'}` : 'All changes saved';
+    fx.swap(status, count ? `${count} unsaved change${count === 1 ? '' : 's'}` : 'All changes saved');
     status.classList.toggle('dirty', count > 0);
     el.controlSave.disabled = count === 0;
     $('#controlDiscard').disabled = count === 0;
@@ -1416,9 +1522,13 @@
 
   function renderResultsCallout() {
     const published = el.controlForm.elements.resultsPublished.checked;
-    $('#resultsCallout').innerHTML = published
+    const box = $('#resultsCallout');
+    if (setHtml(box, published
       ? `${icon('eye')}<p><strong>Students currently see</strong> every score, tier badge, the class average and the ranked leaderboard.</p>`
-      : `${icon('eye-off')}<p><strong>Students will see</strong> all projects as Pending, a locked leaderboard and no class average. Faculty views are unchanged.</p>`;
+      : `${icon('eye-off')}<p><strong>Students will see</strong> all projects as Pending, a locked leaderboard and no class average. Faculty views are unchanged.</p>`)) {
+      fx.stagger([...box.children], fx.rise(6, 4), { step: 60 });
+      fx.playIcons(box, 120);
+    }
   }
 
   function renderOverview() {
@@ -1426,51 +1536,53 @@
     const stats = computeStats();
     const status = submissionStatus();
     const pct = Math.min(100, Math.round((stats.students / s.capacity) * 100));
-    $('#overviewGrid').innerHTML = `
+    const settle = fx.track($('#overviewGrid'));
+    setHtml($('#overviewGrid'), `
       ${state.security?.usingDefault ? `
-      <div class="ov-alert">
+      <div class="ov-alert" data-key="alert">
         <p>${icon('alert')}<span><strong>The default faculty password is still active.</strong> Anyone who has seen it can sign in and change grades.</span></p>
         <button type="button" class="btn btn-sm" data-goto-tab="security">Change password</button>
       </div>` : ''}
-      <div class="ov-card">
+      <div class="ov-card" data-key="submissions" data-spot>
         <span class="ov-label">${icon('calendar')} Submissions</span>
         <span class="ov-value"><i class="state-dot ${status.open ? '' : 'off'}"></i>${status.open ? 'Open' : 'Closed'}</span>
         <span class="ov-sub">${esc(status.detail || (s.deadline ? '' : 'No deadline set'))}</span>
         <button type="button" class="btn btn-secondary btn-sm" data-quick="submissionsOpen">${s.submissionsOpen ? 'Close submissions' : 'Open submissions'}</button>
       </div>
-      <div class="ov-card">
+      <div class="ov-card" data-key="results" data-spot>
         <span class="ov-label">${icon(s.resultsPublished ? 'eye' : 'eye-off')} Results</span>
         <span class="ov-value"><i class="state-dot ${s.resultsPublished ? '' : 'off'}"></i>${s.resultsPublished ? 'Published' : 'Hidden'}</span>
         <span class="ov-sub">${s.resultsPublished ? 'Students can see scores and rankings' : 'Students see every project as Pending'}</span>
         <button type="button" class="btn btn-secondary btn-sm" data-quick="resultsPublished">${s.resultsPublished ? 'Hide results' : 'Publish results'}</button>
       </div>
-      <div class="ov-card">
+      <div class="ov-card" data-key="enrollment" data-spot>
         <span class="ov-label">${icon('users')} Enrollment</span>
         <span class="ov-value">${stats.students} <span class="muted" style="font-size:14px;font-weight:500">/ ${s.capacity}</span></span>
         <span class="ov-sub">${stats.teams} team${stats.teams === 1 ? '' : 's'} · max ${s.maxTeamSize} per team</span>
         <div class="progress"><span style="width:${pct}%"></span></div>
       </div>
-      <div class="ov-card">
+      <div class="ov-card" data-key="grading" data-spot>
         <span class="ov-label">${icon('check')} Grading</span>
         <span class="ov-value">${stats.graded} <span class="muted" style="font-size:14px;font-weight:500">/ ${stats.teams} graded</span></span>
         <span class="ov-sub">${stats.pending ? `${stats.pending} awaiting review` : 'All caught up'}${stats.avg === null ? '' : ` · average ${fmtScore(stats.avg)}`}</span>
         <div class="progress"><span style="width:${stats.teams ? Math.round((stats.graded / stats.teams) * 100) : 0}%"></span></div>
       </div>
-      ${rosterOverviewCard()}`;
+      ${rosterOverviewCard()}`);
+    settle();
   }
 
   function rosterOverviewCard() {
     const data = rosterState.data;
     if (!data) return '';
     if (!data.roster) {
-      return `<div class="ov-card ov-wide">
+      return `<div class="ov-card ov-wide" data-key="roster" data-spot>
         <span class="ov-label">${icon('users')} Roster</span>
         <span class="ov-sub">Upload the class list to see which students haven’t submitted yet.</span>
         <button type="button" class="btn btn-secondary btn-sm" data-goto-tab="roster">Upload class list</button>
       </div>`;
     }
     const s = data.report.summary;
-    return `<div class="ov-card ov-wide">
+    return `<div class="ov-card ov-wide" data-key="roster" data-spot>
       <span class="ov-label">${icon('users')} Roster</span>
       <span class="ov-value">${s.submitted} <span class="muted" style="font-size:14px;font-weight:500">/ ${s.total} submitted</span></span>
       <span class="ov-sub"><strong>${s.missing}</strong> not submitted${s.possible ? ` · ${s.possible} possible match${s.possible === 1 ? '' : 'es'} to confirm` : ''}</span>
@@ -1485,8 +1597,8 @@
     try {
       const { activity } = await api('/api/admin/activity?limit=100');
       list.innerHTML = activity.length
-        ? activity.map((a, i) => `
-          <li class="act act-${esc(a.action)}" style="animation-delay:${Math.min(i, 15) * 20}ms">
+        ? activity.map((a) => `
+          <li class="act act-${esc(a.action)}">
             <span class="act-icon">${icon(ACTIVITY_ICONS[a.action] || 'info')}</span>
             <div>
               <p>${esc(a.summary)}${a.meta?.deadline ? ` <span class="muted">(${esc(fmtDeadline(a.meta.deadline))})</span>` : ''}</p>
@@ -1495,20 +1607,28 @@
             <span class="act-actor ${a.actor === 'faculty' ? 'faculty' : ''}">${esc(a.actor)}</span>
           </li>`).join('')
         : '<li class="activity-empty">No activity recorded yet.</li>';
+      fx.stagger([...list.children].slice(0, 16), fx.rise(14), { step: 32 });
     } catch (err) {
       list.innerHTML = `<li class="activity-empty">${esc(err.message)}</li>`;
     }
   }
 
   function showControlTab(tab) {
+    const tabs = $$('#controlNav > [data-tab]');
+    const [from, to] = [state.controlTab, tab].map((name) => tabs.findIndex((b) => b.dataset.tab === name));
     state.controlTab = tab;
-    $$('#controlNav [data-tab]').forEach((b) => {
+    tabs.forEach((b) => {
       const on = b.dataset.tab === tab;
       b.classList.toggle('active', on);
       b.setAttribute('aria-selected', String(on));
     });
     $$('#controlDialog [data-panel]').forEach((p) => { p.hidden = p.dataset.panel !== tab; });
     if (tab === 'overview') renderOverview();
+    // Sections come in from the side the tab marker is heading to.
+    if (el.controlDialog.open && from !== to) {
+      $('.control-body').scrollTop = 0;
+      fx.panel($(`#controlDialog [data-panel="${tab}"]`), to > from);
+    }
     if (tab === 'activity') loadActivity();
     if (tab === 'security') loadSecurity();
     if (tab === 'roster') loadRoster();
@@ -1541,6 +1661,8 @@
   function renderRoster() {
     const has = Boolean(rosterState.data?.roster);
     const preview = rosterState.preview;
+    const blocks = ['#rosterPreview', '#rosterImport', '#rosterReport', '#rosterTools'].map((sel) => $(sel));
+    const hiddenBefore = blocks.filter((n) => n.hidden);
     $('#rosterPreview').hidden = !preview;
     $('#rosterImport').hidden = Boolean(preview) || (has && !rosterState.replacing);
     $('#rosterReport').hidden = Boolean(preview) || !has || rosterState.replacing;
@@ -1548,6 +1670,7 @@
     $('#rosterCancelReplace').hidden = !(has && rosterState.replacing);
     if (preview) renderRosterPreview();
     else if (has && !rosterState.replacing) renderRosterReport();
+    fx.stagger(hiddenBefore.filter((n) => !n.hidden), fx.rise(18), { step: 80 });
   }
 
   function renderRosterPreview() {
@@ -1579,23 +1702,25 @@
     const { summary } = report;
     const cards = [['missing', 'Not submitted', summary.missing], ['possible', 'Possible match', summary.possible],
       ['submitted', 'Submitted', summary.submitted], ['all', 'All students', summary.total]];
-    $('#rosterSummary').innerHTML = cards.map(([key, label, n]) => `
+    setHtml($('#rosterSummary'), cards.map(([key, label, n]) => `
       <button type="button" role="tab" aria-selected="${rosterState.filter === key}" class="rs-card ${key} ${rosterState.filter === key ? 'active' : ''}" data-roster-filter="${key}">
         <span>${label}</span><strong>${n}</strong>
-      </button>`).join('');
+      </button>`).join(''));
 
     const list = report.students.filter(rosterMatches);
-    $('#rosterList').innerHTML = list.length
+    const settle = fx.track($('#rosterList'));
+    setHtml($('#rosterList'), list.length
       ? list.map((s) => {
         const m = s.matches[0];
         const detail = m
           ? `Team <b>${esc(m.team)}</b>${s.status === 'possible' || m.member.trim().toLowerCase() !== s.name.trim().toLowerCase() ? ` · entered as “${esc(m.member)}”` : ''}${s.matches.length > 1 ? ` · +${s.matches.length - 1} more` : ''}`
           : esc([s.rollNo, s.email].filter(Boolean).join(' · ') || 'No submission found');
-        return `<li class="roster-row">${avatar(s.name)}
+        return `<li class="roster-row" data-key="${esc(s.rollNo || s.email || s.name)}">${avatar(s.name)}
           <div class="who"><strong>${esc(s.name)}</strong><small>${s.rollNo && m ? `${esc(s.rollNo)} · ` : ''}${detail}</small></div>
           <span class="r-status ${s.status}">${ROSTER_LABELS[s.status]}</span></li>`;
       }).join('')
-      : `<li class="roster-empty">${rosterState.filter === 'missing' && !rosterState.query ? 'Everyone on the roster has submitted. 🎉' : 'No students match.'}</li>`;
+      : `<li class="roster-empty">${rosterState.filter === 'missing' && !rosterState.query ? 'Everyone on the roster has submitted. 🎉' : 'No students match.'}</li>`);
+    settle();
 
     const unmatched = report.unmatched;
     $('#rosterUnmatched').innerHTML = unmatched.length ? `
@@ -1732,11 +1857,14 @@
     const box = $('#securityStatus');
     if (!s) return;
     box.classList.toggle('warn', s.usingDefault);
-    box.innerHTML = s.usingDefault
+    if (setHtml(box, s.usingDefault
       ? `${icon('alert')}<p><strong>The default password is still active.</strong> It appears in the course spec, so anyone who has seen it can sign in. Set a new one below.</p>`
       : s.customPassword
         ? `${icon('shield')}<p><strong>Custom password in use.</strong> Last changed ${esc(absTime(s.changedAt))} (${relTime(s.changedAt)}).</p>`
-        : `${icon('shield')}<p><strong>Using the password from the server's TEACHER_PASSWORD setting.</strong> A password set here replaces it.</p>`;
+        : `${icon('shield')}<p><strong>Using the password from the server's TEACHER_PASSWORD setting.</strong> A password set here replaces it.</p>`)) {
+      fx.stagger([...box.children], fx.rise(6, 4), { step: 60 });
+      fx.playIcons(box, 160);
+    }
   }
 
   // 0–4: length ≥10, length ≥14, mixed case, number or symbol beyond letters.
@@ -1783,6 +1911,7 @@
 
     const fail = (field, title, message) => {
       field.closest('.field').classList.add('invalid');
+      fx.nudge(field.closest('.field'));
       field.focus();
       toast(title, message, 'error');
     };
@@ -1923,7 +2052,7 @@
     state.device = device;
     store.set('mdc-device', device);
     el.device.dataset.device = device;
-    $('#deviceWidth').textContent = DEVICES[device];
+    fx.swap($('#deviceWidth'), DEVICES[device]);
     $$('#deviceSwitch button').forEach((b) => {
       const on = b.dataset.device === device;
       b.classList.toggle('active', on);
@@ -1944,9 +2073,9 @@
 
     const t = tierOf(p.score);
     const later = isTeacher() && p.score === null && p.gradeLater;
-    $('#previewEval').innerHTML = `${ring(p.score, 60, 5)}<div class="sp-text">${badge(p.score)}<small>${
+    paintDial($('#previewEval'), p.score, 60, 5,
       later ? `Saved to grade later${p.draftScore != null ? ` · draft ${fmtScore(p.draftScore)}` : ''}`
-        : p.score === null ? 'Awaiting faculty review' : `${esc(t.range)} · ${esc(t.desc)}`}</small></div>`;
+        : p.score === null ? 'Awaiting faculty review' : `${t.range} · ${t.desc}`);
 
     $('#previewMembers').innerHTML = p.members.map((m) => `<div class="member-row">${avatar(m)}<span>${esc(m)}</span></div>`).join('');
 
@@ -1981,7 +2110,22 @@
     state.frameFix = fix;
     renderBlockedActions();
     el.frameBlocked.hidden = false;
+    frameLoaded();
+    fx.stagger($$(':scope > :not([hidden])', el.frameBlocked), fx.rise(16, 4), { delay: 80, step: 70 });
+    fx.playIcons(el.frameBlocked, 320);
+  }
+
+  // The bar under the address creeps along while the site loads and completes once it's there.
+  function frameLoading() {
+    el.frameLoading.classList.remove('done');
+    el.device.classList.remove('is-loaded', 'is-loading');
+    void el.device.offsetWidth;
+    el.device.classList.add('is-loading');
+  }
+  function frameLoaded() {
     el.frameLoading.classList.add('done');
+    el.device.classList.remove('is-loading');
+    el.device.classList.add('is-loaded');
   }
 
   // Phone and tablet previews of a blocked site open in a pop-up window of that size
@@ -2034,7 +2178,7 @@
   async function loadFrame(p) {
     const app = isApp(p);
     const token = ++frameToken;
-    el.frameLoading.classList.remove('done');
+    frameLoading();
     $('#frameLoadingText').textContent = app ? 'Loading Drive folder…' : 'Loading deployment…';
     el.frameBlocked.hidden = true;
     state.frameFix = null;
@@ -2056,7 +2200,7 @@
     }
     setTimeout(() => { if (token === frameToken) el.frame.src = url; }, 0);
 
-    const done = () => { if (token === frameToken) el.frameLoading.classList.add('done'); };
+    const done = () => { if (token === frameToken) frameLoaded(); };
     el.frame.onload = () => { if (el.frame.src !== 'about:blank') done(); };
     setTimeout(done, 12000);
     if (app) return;
@@ -2087,7 +2231,8 @@
     fillPreview(p);
     setDevice(state.device);
     loadFrame(p);
-    if (!el.previewDialog.open) el.previewDialog.showModal();
+    if (el.previewDialog.open) fx.nextProject(el.previewDialog);
+    else el.previewDialog.showModal();
   }
 
   // Projects saved to grade later come up only once the untouched ones are done.
@@ -2164,6 +2309,12 @@
       render();
       const t = tierOf(project.score);
       toast('Score saved', project.score === null ? `${p.teamName} is back to pending.` : `${p.teamName} · ${fmtScore(project.score)} — ${t.label}`, 'success');
+      const dial = $('#previewEval .ring');
+      fx.bump(dial);
+      if (t.key === 'excellent') {
+        const r = dial.getBoundingClientRect();
+        fx.confetti({ x: r.left + r.width / 2, y: r.top + r.height / 2, count: 60, power: 0.7 });
+      }
       const next = goNext ? nextPending(p.id) : null;
       if (goNext && next) openPreview(next.id);
       else {
@@ -2184,6 +2335,7 @@
     document.documentElement.setAttribute('data-theme', theme);
     store.set('mdc-theme', theme);
     syncThemeToggle();
+    fx.play($(theme === 'dark' ? '.theme-sun' : '.theme-moon'), [{ opacity: 0, transform: 'rotate(-140deg) scale(0.2)' }, { opacity: 1, transform: 'none' }], { delay: 120, duration: 900 });
   }
 
   function syncThemeToggle() {
@@ -2236,7 +2388,21 @@
   $$('dialog.modal').forEach((dlg) => {
     const close = () => (dlg === el.controlDialog ? requestCloseControl() : dlg.close());
     let downOnBackdrop = false;
-    dlg.addEventListener('mousedown', (e) => { downOnBackdrop = e.target === dlg; });
+    // Messages float above dialogs, but the browser hands clicks on them to whatever is underneath.
+    // Those dismiss the message instead of closing the dialog or pressing something inside it.
+    const messageAt = (e) => (e.detail ? fx.toasts.at(e.clientX, e.clientY) : null);
+    dlg.addEventListener('mousedown', (e) => {
+      const message = messageAt(e);
+      if (message) e.preventDefault();
+      downOnBackdrop = e.target === dlg && !message;
+    });
+    dlg.addEventListener('click', (e) => {
+      const message = messageAt(e);
+      if (!message) return;
+      e.preventDefault();
+      e.stopPropagation();
+      message.dispatchEvent(new Event('dismiss'));
+    }, true);
     dlg.addEventListener('click', (e) => {
       if (e.target.closest('[data-close]')) return close();
       if (e.target === dlg && downOnBackdrop) close();
@@ -2250,7 +2416,8 @@
 
   el.previewDialog.addEventListener('close', () => {
     frameToken++;
-    el.frame.src = 'about:blank';
+    // Blanked once the dialog has left the screen, so the site doesn't flash white on the way out.
+    setTimeout(() => { if (!el.previewDialog.open) el.frame.src = 'about:blank'; }, 260);
     state.previewId = null;
   });
 
@@ -2261,24 +2428,28 @@
   $('#footerFaculty').addEventListener('click', () => (isTeacher() ? logout() : openLogin()));
   $('#previewLogin').addEventListener('click', () => openLogin());
   // Submit button opens a small menu: web project or desktop / mobile app.
+  const submitMenuOpen = () => $('#submitBtn').getAttribute('aria-expanded') === 'true';
   function openSubmitMenu() {
     if (!isTeacher() && !isAccepting()) return openSubmit(); // shows the "closed" message
-    $('#submitMenu').hidden = false;
+    const menu = $('#submitMenu');
+    menu.hidden = menu.inert = false;
     $('#submitBtn').setAttribute('aria-expanded', 'true');
-    $('#submitMenu [role=menuitem]').focus();
+    fx.unfold(menu);
+    $('[role=menuitem]', menu).focus({ preventScroll: true });
   }
 
   function closeSubmitMenu() {
     const menu = $('#submitMenu');
-    if (!menu || menu.hidden) return;
-    menu.hidden = true;
+    if (!submitMenuOpen()) return;
     $('#submitBtn').setAttribute('aria-expanded', 'false');
+    menu.inert = true;
+    fx.fold(menu).then(() => { menu.hidden = !submitMenuOpen(); });
   }
 
   $('#submitBtn').addEventListener('click', (e) => {
     e.stopPropagation();
-    if ($('#submitMenu').hidden) openSubmitMenu();
-    else closeSubmitMenu();
+    if (submitMenuOpen()) closeSubmitMenu();
+    else openSubmitMenu();
   });
   $('#submitMenu').addEventListener('click', (e) => {
     const item = e.target.closest('[data-submit-type]');
@@ -2327,7 +2498,10 @@
   $('#confirmOk').addEventListener('click', runConfirm);
   $('#confirmType').addEventListener('input', (e) => {
     const word = state.confirmHandler?.requireText;
-    $('#confirmOk').disabled = Boolean(word) && e.target.value.trim() !== word;
+    const ok = $('#confirmOk');
+    const wasLocked = ok.disabled;
+    ok.disabled = Boolean(word) && e.target.value.trim() !== word;
+    if (wasLocked && !ok.disabled) fx.bump(ok, 1.07);
   });
   $('#confirmType').addEventListener('keydown', (e) => {
     if (e.key === 'Enter') {
@@ -2433,10 +2607,10 @@
 
   $('#viewSwitch').addEventListener('click', (e) => {
     const btn = e.target.closest('[data-view]');
-    if (!btn) return;
+    if (!btn || btn.dataset.view === state.view) return;
     state.view = btn.dataset.view;
     store.set('mdc-view', state.view);
-    renderView();
+    fx.morph(el.view, (morphing) => renderView({ morphing }));
   });
 
   $('#deviceSwitch').addEventListener('click', (e) => {
@@ -2448,7 +2622,13 @@
     if (p) openDeviceWindow(linkOf(p));
   });
   $('#frameFixCopy').addEventListener('click', async () => {
-    if (await copyText($('#frameFixCode').textContent)) toast('Header copied', 'Send it to the team so their site can be previewed here.', 'success');
+    if (await copyText($('#frameFixCode').textContent)) {
+      const use = $('#frameFixCopy use');
+      use.setAttribute('href', '#i-check');
+      fx.bump($('#frameFixCopy'));
+      setTimeout(() => use.setAttribute('href', '#i-copy'), 1600);
+      toast('Header copied', 'Send it to the team so their site can be previewed here.', 'success');
+    }
     else toast('Copy failed', 'Select the header text and copy it instead.', 'error');
   });
 
@@ -2490,6 +2670,7 @@
     const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName) || document.activeElement?.isContentEditable;
     if (e.key === '/' && !typing && !document.querySelector('dialog[open]')) {
       e.preventDefault();
+      fx.bump($('.search'), 1.015);
       el.search.focus();
       el.search.select();
     } else if (e.key === 'Escape' && document.activeElement === el.search && el.search.value) {
@@ -2533,4 +2714,5 @@
   setDevice(state.device);
   setToken(null, { reload: false });
   loadProjects();
+  fx.entrance();
 })();
